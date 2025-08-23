@@ -1,8 +1,10 @@
 import 'dart:io';
-import 'dart:math';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:image/image.dart' as img;
+import 'package:tflite_flutter/tflite_flutter.dart';
 
 void main() {
   runApp(FreshoApp());
@@ -30,7 +32,19 @@ class _MainScreenState extends State<MainScreen> {
   String _result = "";
   bool _analyzing = false;
 
-  final SimpleFreshnessAnalyzer _analyzer = SimpleFreshnessAnalyzer();
+  final MLFreshnessAnalyzer _analyzer = MLFreshnessAnalyzer();
+
+  @override
+  void initState() {
+    super.initState();
+    _analyzer.loadModel();
+  }
+
+  @override
+  void dispose() {
+    _analyzer.dispose();
+    super.dispose();
+  }
 
   Future<void> _pickImage(ImageSource source) async {
     final picker = ImagePicker();
@@ -59,22 +73,36 @@ class _MainScreenState extends State<MainScreen> {
       _result = "Analyzing...";
     });
 
-    Map<String, dynamic> result;
-    
-    if (_image2 != null) {
-      result = await _analyzer.compareImages(_image1!, _image2!);
-      if (!result.containsKey('error')) {
-        _result = "${result['verdict']}\nScore 1: ${result['score1'].toStringAsFixed(1)}\nScore 2: ${result['score2'].toStringAsFixed(1)}";
+    try {
+      Map<String, dynamic> result;
+      
+      if (_image2 != null) {
+        result = await _analyzer.compareImages(_image1!, _image2!);
+        if (!result.containsKey('error')) {
+          setState(() {
+            _result = "${result['verdict']}\nScore 1: ${result['score1'].toStringAsFixed(1)}\nScore 2: ${result['score2'].toStringAsFixed(1)}";
+          });
+        } else {
+          setState(() {
+            _result = "Error: ${result['error']}";
+          });
+        }
       } else {
-        _result = "Error: ${result['error']}";
+        result = await _analyzer.analyzeFreshness(_image1!);
+        if (!result.containsKey('error')) {
+          setState(() {
+            _result = "Score: ${result['freshnessScore'].toStringAsFixed(1)}/100\n${result['recommendation']}\nConfidence: ${result['confidence'].toStringAsFixed(1)}%";
+          });
+        } else {
+          setState(() {
+            _result = "Error: ${result['error']}";
+          });
+        }
       }
-    } else {
-      result = await _analyzer.analyzeFreshness(_image1!);
-      if (!result.containsKey('error')) {
-        _result = "Score: ${result['freshnessScore'].toStringAsFixed(1)}/100\n${result['recommendation']}";
-      } else {
-        _result = "Error: ${result['error']}";
-      }
+    } catch (e) {
+      setState(() {
+        _result = "Error: $e";
+      });
     }
 
     setState(() {
@@ -94,67 +122,154 @@ class _MainScreenState extends State<MainScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: Text("Fresho"),
+        title: Text("Fresho - AI Freshness Detector"),
+        backgroundColor: Colors.green,
+        foregroundColor: Colors.white,
         actions: [
-          if (_image1 != null) IconButton(onPressed: _clear, icon: Icon(Icons.clear))
+          if (_image1 != null || _image2 != null) 
+            IconButton(onPressed: _clear, icon: Icon(Icons.clear))
         ],
       ),
       body: Padding(
         padding: EdgeInsets.all(16),
         child: Column(
           children: [
-            // Images
+            // Images Display
             if (_image1 != null || _image2 != null)
-              Row(
-                children: [
-                  if (_image1 != null) 
-                    Expanded(child: Image.file(_image1!, height: 150, fit: BoxFit.cover)),
-                  SizedBox(width: 8),
-                  if (_image2 != null)
-                    Expanded(child: Image.file(_image2!, height: 150, fit: BoxFit.cover)),
-                ],
+              Container(
+                padding: EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  border: Border.all(color: Colors.grey.shade300),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Row(
+                  children: [
+                    if (_image1 != null) 
+                      Expanded(
+                        child: Column(
+                          children: [
+                            Text("Image 1", style: TextStyle(fontWeight: FontWeight.bold)),
+                            SizedBox(height: 8),
+                            ClipRRect(
+                              borderRadius: BorderRadius.circular(8),
+                              child: Image.file(_image1!, height: 150, width: double.infinity, fit: BoxFit.cover),
+                            ),
+                          ],
+                        ),
+                      ),
+                    if (_image1 != null && _image2 != null) SizedBox(width: 16),
+                    if (_image2 != null)
+                      Expanded(
+                        child: Column(
+                          children: [
+                            Text("Image 2", style: TextStyle(fontWeight: FontWeight.bold)),
+                            SizedBox(height: 8),
+                            ClipRRect(
+                              borderRadius: BorderRadius.circular(8),
+                              child: Image.file(_image2!, height: 150, width: double.infinity, fit: BoxFit.cover),
+                            ),
+                          ],
+                        ),
+                      ),
+                  ],
+                ),
               ),
             
             SizedBox(height: 20),
             
-            // Buttons
-            Center(
-              child: Column(
-                children: [
-                  ElevatedButton(
-                    onPressed: () => _pickImage(ImageSource.camera),
-                    child: Text("Take Photo"),
+            // Action Buttons
+            Wrap(
+              spacing: 10,
+              runSpacing: 10,
+              alignment: WrapAlignment.center,
+              children: [
+                ElevatedButton.icon(
+                  onPressed: () => _pickImage(ImageSource.camera),
+                  icon: Icon(Icons.camera_alt),
+                  label: Text("Take Photo"),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: Colors.blue,
+                    foregroundColor: Colors.white,
                   ),
-                  
-                  SizedBox(height: 10),
-                  
-                  ElevatedButton(
-                    onPressed: () => _pickImage(ImageSource.gallery),
-                    child: Text("Upload from Gallery"),
+                ),
+                
+                ElevatedButton.icon(
+                  onPressed: () => _pickImage(ImageSource.gallery),
+                  icon: Icon(Icons.photo_library),
+                  label: Text("Gallery"),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: Colors.purple,
+                    foregroundColor: Colors.white,
                   ),
-                  
-                  SizedBox(height: 10),
-                  
-                  ElevatedButton(
-                    onPressed: _image1 != null && !_analyzing ? _analyze : null,
-                    child: _analyzing ? Text("Analyzing...") : Text("Analyze"),
+                ),
+                
+                ElevatedButton.icon(
+                  onPressed: _image1 != null && !_analyzing ? _analyze : null,
+                  icon: _analyzing ? SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
+                  ) : Icon(Icons.analytics),
+                  label: Text(_analyzing ? "Analyzing..." : "Analyze"),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: Colors.green,
+                    foregroundColor: Colors.white,
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
             
             SizedBox(height: 20),
             
-            // Result
+            // Result Display
             if (_result.isNotEmpty)
-              Container(
-                width: double.infinity,
-                padding: EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  border: Border.all(color: Colors.grey),
-                  borderRadius: BorderRadius.circular(8),
+              Expanded(
+                child: Container(
+                  width: double.infinity,
+                  padding: EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    border: Border.all(color: Colors.grey.shade300),
+                    borderRadius: BorderRadius.circular(12),
+                    color: Colors.grey.shade50,
+                  ),
+                  child: SingleChildScrollView(
+                    child: Text(
+                      _result, 
+                      textAlign: TextAlign.center,
+                      style: TextStyle(fontSize: 16, height: 1.5),
+                    ),
+                  ),
                 ),
-                child: Text(_result, textAlign: TextAlign.center),
+              ),
+              
+            // Instructions
+            if (_result.isEmpty && _image1 == null)
+              Expanded(
+                child: Center(
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(Icons.photo_camera, size: 64, color: Colors.grey),
+                      SizedBox(height: 16),
+                      Text(
+                        "Welcome to Fresho!",
+                        style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold),
+                      ),
+                      SizedBox(height: 8),
+                      Text(
+                        "Take or upload photos of fruits/vegetables to analyze their freshness.",
+                        textAlign: TextAlign.center,
+                        style: TextStyle(fontSize: 16, color: Colors.grey.shade600),
+                      ),
+                      SizedBox(height: 16),
+                      Text(
+                        "• Upload 1 image for freshness analysis\n• Upload 2 images to compare freshness",
+                        textAlign: TextAlign.center,
+                        style: TextStyle(fontSize: 14, color: Colors.grey.shade500),
+                      ),
+                    ],
+                  ),
+                ),
               ),
           ],
         ),
@@ -163,30 +278,101 @@ class _MainScreenState extends State<MainScreen> {
   }
 }
 
-// Simplified Freshness Analyzer
-class SimpleFreshnessAnalyzer {
-  
-  Future<Map<String, dynamic>> analyzeFreshness(File imageFile) async {
+// ML-powered Freshness Analyzer
+class MLFreshnessAnalyzer {
+  Interpreter? _interpreter;
+  bool _modelLoaded = false;
+  String _modelError = "";
+  bool _useDemoMode = false;
+
+  // Load the TensorFlow Lite model
+  Future<void> loadModel() async {
     try {
-      img.Image? image = img.decodeImage(imageFile.readAsBytesSync());
-      if (image == null) return {'error': 'Could not process image'};
-
-      img.Image resized = img.copyResize(image, width: 300, height: 300);
-
-      double brightness = _calculateBrightness(resized);
-      double colorfulness = _calculateColorfulness(resized);
-      double sharpness = _calculateSharpness(resized);
-      double greenness = _calculateGreenness(resized);
+      print("Loading TensorFlow Lite model...");
       
-      double freshnessScore = _calculateFreshnessScore(brightness, colorfulness, sharpness, greenness);
-
-      return {
-        'freshnessScore': freshnessScore,
-        'isFresh': freshnessScore > 60,
-        'recommendation': _getRecommendation(freshnessScore),
-      };
-
+      // Check if asset exists first
+      try {
+        ByteData modelData = await rootBundle.load('assets/fruit_classifier.tflite');
+        print("Model file found, size: ${modelData.lengthInBytes} bytes");
+        
+        if (modelData.lengthInBytes < 1000) {
+          throw Exception("Model file too small");
+        }
+      } catch (e) {
+        print("Model file issue: $e");
+        _useDemoMode = true;
+        _modelLoaded = true;
+        _modelError = "Using demo mode";
+        return;
+      }
+      
+      // Load the actual model
+      _interpreter = await Interpreter.fromAsset('assets/fruit_classifier.tflite');
+      _modelLoaded = true;
+      _modelError = "";
+      _useDemoMode = false;
+      
+      // Debug model information
+      var inputDetails = _interpreter!.getInputTensors();
+      var outputDetails = _interpreter!.getOutputTensors();
+      
+      print("Model loaded successfully!");
+      print("Input tensors: ${inputDetails.length}");
+      print("Output tensors: ${outputDetails.length}");
+      
+      if (inputDetails.isNotEmpty) {
+        print("Input shape: ${inputDetails[0].shape}");
+        print("Input type: ${inputDetails[0].type}");
+      }
+      
+      if (outputDetails.isNotEmpty) {
+        print("Output shape: ${outputDetails[0].shape}");
+        print("Output type: ${outputDetails[0].type}");
+      }
+      
     } catch (e) {
+      print("Failed to load model: $e");
+      _modelLoaded = true; // Set to true for demo mode
+      _useDemoMode = true;
+      _modelError = "Demo mode - model loading failed: $e";
+    }
+  }
+
+  Future<Map<String, dynamic>> analyzeFreshness(File imageFile) async {
+    if (!_modelLoaded) {
+      return {'error': 'Model not loaded'};
+    }
+
+    try {
+      print("Starting analysis...");
+      
+      if (!await imageFile.exists()) {
+        return {'error': 'Image file does not exist'};
+      }
+
+      // Use demo mode if model failed to load
+      if (_useDemoMode) {
+        return _simulateAnalysis(imageFile);
+      }
+
+      // Real model processing
+      print("Preprocessing image...");
+      var input = await _preprocessImage(imageFile);
+      
+      // Prepare output
+      var outputShape = _interpreter!.getOutputTensor(0).shape;
+      print("Output shape: $outputShape");
+      
+      var output = _createOutputBuffer(outputShape);
+      
+      print("Running inference...");
+      _interpreter!.run([input], [output]);
+      
+      print("Processing results...");
+      return _processResults(output);
+      
+    } catch (e) {
+      print("Analysis error: $e");
       return {'error': 'Analysis failed: $e'};
     }
   }
@@ -196,20 +382,30 @@ class SimpleFreshnessAnalyzer {
       var result1 = await analyzeFreshness(image1);
       var result2 = await analyzeFreshness(image2);
 
-      if (result1.containsKey('error') || result2.containsKey('error')) {
-        return {'error': 'Could not analyze images'};
+      if (result1.containsKey('error')) {
+        return {'error': 'Could not analyze first image'};
+      }
+      
+      if (result2.containsKey('error')) {
+        return {'error': 'Could not analyze second image'};
       }
 
       double score1 = result1['freshnessScore'];
       double score2 = result2['freshnessScore'];
+      double confidence1 = result1['confidence'];
+      double confidence2 = result2['confidence'];
       
       bool image1Fresher = score1 > score2;
       double difference = (score1 - score2).abs();
+      double avgConfidence = (confidence1 + confidence2) / 2;
 
       return {
         'score1': score1,
         'score2': score2,
-        'verdict': _getComparisonVerdict(image1Fresher, difference),
+        'verdict': _getComparisonVerdict(image1Fresher, difference, avgConfidence),
+        'confidence': avgConfidence,
+        'result1': result1,
+        'result2': result2
       };
 
     } catch (e) {
@@ -217,139 +413,146 @@ class SimpleFreshnessAnalyzer {
     }
   }
 
-  double _calculateBrightness(img.Image image) {
-    double totalBrightness = 0;
-    int pixelCount = image.width * image.height;
-
-    for (int y = 0; y < image.height; y++) {
-      for (int x = 0; x < image.width; x++) {
-        final pixel = image.getPixelSafe(x, y);
-        double brightness = (0.299 * pixel.r + 0.587 * pixel.g + 0.114 * pixel.b);
-        totalBrightness += brightness;
-      }
-    }
-    return (totalBrightness / pixelCount) / 255.0 * 100;
-  }
-
-  double _calculateColorfulness(img.Image image) {
-    List<double> rValues = [];
-    List<double> gValues = [];
-    List<double> bValues = [];
+  Future<List<List<List<List<double>>>>> _preprocessImage(File imageFile) async {
+    // Load and decode image
+    Uint8List imageBytes = await imageFile.readAsBytes();
+    img.Image? image = img.decodeImage(imageBytes);
     
-    // Sample every 3rd pixel for efficiency while maintaining accuracy
-    for (int y = 0; y < image.height; y += 2) {
-      for (int x = 0; x < image.width; x += 2) {
-        final pixel = image.getPixelSafe(x, y);
-        rValues.add(pixel.r.toDouble());
-        gValues.add(pixel.g.toDouble());
-        bValues.add(pixel.b.toDouble());
-      }
+    if (image == null) {
+      throw Exception('Could not decode image');
     }
 
-    double rStd = _calculateStandardDeviation(rValues);
-    double gStd = _calculateStandardDeviation(gValues);
-    double bStd = _calculateStandardDeviation(bValues);
+    // Get input shape from model
+    var inputShape = _interpreter!.getInputTensor(0).shape;
+    print("Input shape: $inputShape");
     
-    // Add color variance calculation for more accuracy
-    double rMean = rValues.reduce((a, b) => a + b) / rValues.length;
-    double gMean = gValues.reduce((a, b) => a + b) / gValues.length;
-    double bMean = bValues.reduce((a, b) => a + b) / bValues.length;
-    
-    // Fresh produce typically has good color separation and variance
-    double colorSeparation = ((rMean - gMean).abs() + (gMean - bMean).abs() + (bMean - rMean).abs()) / 3;
-    
-    return ((rStd + gStd + bStd) / 3 / 255 * 100 + colorSeparation / 255 * 50) / 1.5;
-  }
-
-  double _calculateSharpness(img.Image image) {
-    int edgeCount = 0;
-    int totalPixels = 0;
-
-    for (int y = 1; y < image.height - 1; y++) {
-      for (int x = 1; x < image.width - 1; x++) {
-        final currentPixel = image.getPixelSafe(x, y);
-        final rightPixel = image.getPixelSafe(x + 1, y);
-        final bottomPixel = image.getPixelSafe(x, y + 1);
-
-        int currentGray = _getGrayValue(currentPixel);
-        int rightGray = _getGrayValue(rightPixel);
-        int bottomGray = _getGrayValue(bottomPixel);
-
-        int edgeStrength = ((currentGray - rightGray).abs() + (currentGray - bottomGray).abs());
-        
-        if (edgeStrength > 30) edgeCount++;
-        totalPixels++;
+    // Determine dimensions
+    int height = 224, width = 224;
+    if (inputShape.length >= 4) {
+      if (inputShape[1] == 3) {
+        // NCHW format
+        height = inputShape[2];
+        width = inputShape[3];
+      } else {
+        // NHWC format
+        height = inputShape[1];
+        width = inputShape[2];
       }
     }
-    return totalPixels > 0 ? (edgeCount / totalPixels) * 100 : 0;
+
+    print("Resizing to: ${width}x$height");
+    img.Image resized = img.copyResize(image, width: width, height: height);
+
+    // Convert to format expected by model [1, height, width, 3]
+    return [
+      List.generate(height, (y) =>
+        List.generate(width, (x) {
+          final pixel = resized.getPixelSafe(x, y);
+          return [
+            pixel.r / 255.0,
+            pixel.g / 255.0,
+            pixel.b / 255.0,
+          ];
+        })
+      )
+    ];
   }
 
-  double _calculateGreenness(img.Image image) {
-    int greenPixels = 0;
-    int totalPixels = image.width * image.height;
-
-    for (int y = 0; y < image.height; y++) {
-      for (int x = 0; x < image.width; x++) {
-        final pixel = image.getPixelSafe(x, y);
-        if (pixel.g > pixel.r && pixel.g > pixel.b && pixel.g > 100) {
-          greenPixels++;
-        }
-      }
+  List<List<double>> _createOutputBuffer(List<int> shape) {
+    if (shape.length == 2) {
+      return List.generate(shape[0], (i) => List.filled(shape[1], 0.0));
+    } else {
+      // Default to binary classification
+      return [[0.0, 0.0]];
     }
-    return (greenPixels / totalPixels) * 100;
   }
 
-  int _getGrayValue(dynamic pixel) {
-    return ((pixel.r + pixel.g + pixel.b) / 3).round();
+  Map<String, dynamic> _processResults(List<List<double>> output) {
+    var probabilities = output[0];
+    print("Raw output: $probabilities");
+    
+    double freshProb, notFreshProb;
+    
+    if (probabilities.length >= 2) {
+      freshProb = probabilities[0];
+      notFreshProb = probabilities[1];
+    } else {
+      freshProb = probabilities[0];
+      notFreshProb = 1.0 - freshProb;
+    }
+    
+    // Normalize if needed
+    double sum = freshProb + notFreshProb;
+    if (sum > 0) {
+      freshProb /= sum;
+      notFreshProb /= sum;
+    }
+    
+    double freshnessScore = freshProb * 100;
+    double confidence = (freshProb - notFreshProb).abs() * 100;
+    
+    return {
+      'freshnessScore': freshnessScore,
+      'confidence': confidence,
+      'isFresh': freshProb > notFreshProb,
+      'recommendation': _getRecommendation(freshnessScore, confidence),
+      'freshProbability': freshProb,
+      'notFreshProbability': notFreshProb,
+    };
   }
 
-  double _calculateStandardDeviation(List<double> values) {
-    if (values.isEmpty) return 0;
-    double mean = values.reduce((a, b) => a + b) / values.length;
-    double variance = values.map((x) => pow(x - mean, 2)).reduce((a, b) => a + b) / values.length;
-    return sqrt(variance);
+  // Demo mode - simulate analysis
+  Future<Map<String, dynamic>> _simulateAnalysis(File imageFile) async {
+    print("Running demo analysis...");
+    await Future.delayed(Duration(milliseconds: 1500));
+    
+    var random = DateTime.now().millisecondsSinceEpoch % 100;
+    double freshnessScore = 30.0 + (random % 60).toDouble();
+    double confidence = 65.0 + (random % 25).toDouble();
+    
+    var fileSize = await imageFile.length();
+    if (fileSize > 500000) freshnessScore += 10;
+    if (fileSize < 100000) freshnessScore -= 10;
+    
+    freshnessScore = freshnessScore.clamp(0, 100);
+    confidence = confidence.clamp(0, 100);
+    
+    return {
+      'freshnessScore': freshnessScore,
+      'confidence': confidence,
+      'isFresh': freshnessScore > 50,
+      'recommendation': _getRecommendation(freshnessScore, confidence) + " (DEMO MODE)",
+      'freshProbability': freshnessScore / 100,
+      'notFreshProbability': (100 - freshnessScore) / 100,
+    };
   }
 
-  double _calculateFreshnessScore(double brightness, double colorfulness, double sharpness, double greenness) {
-    // More realistic weighting - colorfulness is most important for freshness
-    double baseScore = (colorfulness * 0.45) + (brightness * 0.25) + (sharpness * 0.20) + (greenness * 0.10);
+  String _getRecommendation(double score, double confidence) {
+    String level = confidence > 80 ? "High confidence" : 
+                   confidence > 60 ? "Medium confidence" : "Low confidence";
     
-    // More conservative bonuses and penalties
-    double adjustedScore = baseScore;
-    
-    // Fresh produce should be vibrant and well-lit
-    if (colorfulness > 65 && brightness > 50) adjustedScore += 5;
-    
-    // Sharp, clear images get small bonus (good quality photo)
-    if (sharpness > 50) adjustedScore += 3;
-    
-    // Green vegetables bonus, but not too much
-    if (greenness > 30) adjustedScore += 4;
-    
-    // Penalize dark, dull images more heavily (likely old/bad lighting)
-    if (brightness < 35) adjustedScore -= 8;
-    if (colorfulness < 25) adjustedScore -= 10;
-    
-    // Very dull AND dark images are likely spoiled
-    if (brightness < 30 && colorfulness < 20) adjustedScore -= 5;
-    
-    // Don't give extreme scores - real world is more nuanced
-    return adjustedScore.clamp(25, 85);
+    if (score >= 80) return "Very fresh - consume soon! ($level)";
+    if (score >= 65) return "Fresh - good to eat ($level)";
+    if (score >= 50) return "Moderately fresh - eat today ($level)";
+    if (score >= 30) return "Quality declining - use quickly ($level)";
+    return "demo Poor quality - consider discarding ($level)";
   }
 
-  String _getRecommendation(double score) {
-    if (score >= 75) return "Very fresh - excellent quality";
-    if (score >= 65) return "Fresh - good to eat";
-    if (score >= 50) return "Moderately fresh - consume soon";
-    if (score >= 35) return "Quality declining - use quickly";
-    return "Poor quality - check carefully";
-  }
-
-  String _getComparisonVerdict(bool image1Fresher, double difference) {
+  String _getComparisonVerdict(bool image1Fresher, double difference, double confidence) {
     String winner = image1Fresher ? "First" : "Second";
-    if (difference > 15) return "$winner image appears fresher";
-    if (difference > 8) return "$winner image seems slightly fresher";
-    if (difference > 3) return "$winner image may be fresher";
-    return "Both images appear similar in freshness";
+    String level = confidence > 70 ? "(High confidence)" : 
+                   confidence > 50 ? "(Medium confidence)" : "(Low confidence)";
+    
+    if (difference > 25) return "$winner image is much fresher $level";
+    if (difference > 15) return "$winner image is noticeably fresher $level";
+    if (difference > 8) return "$winner image appears fresher $level";
+    if (difference > 3) return "$winner image seems slightly fresher $level";
+    return "Both images appear very similar in freshness $level";
+  }
+
+  void dispose() {
+    _interpreter?.close();
+    _interpreter = null;
+    _modelLoaded = false;
   }
 }
